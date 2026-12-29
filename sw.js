@@ -1,6 +1,6 @@
 // 오프라인 기능: 앱 파일을 휴대폰에 저장해 두고, 인터넷이 없어도 열리게 함
 // 앱을 수정해서 다시 올릴 때는 아래 버전 숫자를 올려 주세요.
-const CACHE = 'coating-web-v1.1.0';
+const CACHE = 'coating-web-v1.2.0';
 const FILES = ['./', 'index.html', 'css/style.css', 'css/report.css', 'js/zip.js', 'js/xlsx.js', 'js/store.js', 'js/app.js',
                'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', e => {
