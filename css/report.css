@@ -1,4 +1,4 @@
-/* 보고서 색상: Hanwha Orange #F37321 / 70% #F89B6C / 50% #FBB584 / Black #000
+/* 보고서 색상: 오렌지 #F37321 / 70% #F89B6C / 50% #FBB584 / Black #000
    진한 오렌지 #C2520A는 흰 글자를 올리는 곳에만 사용. 불합격·경고는 빨강 유지 */
 :root{--brand:#F37321;--brand-70:#F89B6C;--brand-50:#FBB584;--brand-ink:#C2520A;--brand-ink2:#A8460C;--tint:#FDE9DC;--tint2:#FEF4ED;--bad:#C00000;--line:#555}
 @page{size:A4;margin:12mm 12mm 14mm}
@@ -25,6 +25,13 @@ tr{page-break-inside:avoid}
 .bad{color:var(--bad);font-weight:700}
 .muted{color:#555;font-size:8.5pt;margin-top:2px}
 tr.sum td{font-weight:700;background:var(--tint2);border-top:2px solid var(--brand-50)}
+.grid td.pre,.grid.two td{white-space:pre-wrap;vertical-align:top}
+.grid.two{margin-top:10px;table-layout:fixed}.grid.two td{height:34mm;line-height:1.5}
+.act{margin:10px 0}.act td{height:18mm}
+.to{margin-top:14px;font-size:14pt}
+
+.pgrid{margin-bottom:4mm}
+h3{font-size:11pt;margin:10px 0 4px}
 .box{border:1px solid #555;padding:8px;min-height:22mm}
 .pre{white-space:pre-wrap}
 .note{font-size:8.5pt;color:#333;margin:4px 0}
