@@ -1,6 +1,6 @@
 'use strict';
 // 도장 작업관리 — 웹(브라우저 저장) 버전. 화면/계산/보고서
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const COATS = ['하도', '중도', '상도', '터치업', '기타'];
@@ -168,7 +168,7 @@ async function viewProjectForm(id) {
       contractNo: g('contractNo'), startDate: g('startDate'), endDate: g('endDate'), plannedArea: fnum(g('plannedArea')),
       manager: g('manager'), spec: g('spec'), closed: id ? !!fd.get('closed') : false });
     await Store.saveProject(p);
-    if (!id) { flash('공사를 등록했습니다. 사용할 도료를 등록하세요.'); go(`#/project/${p.id}/paints`); }
+    if (!id) { flash('공사를 등록했습니다.'); go(`#/project/${p.id}`); }
     else go(`#/project/${p.id}`);
   };
   if (id) $('#pdel').onclick = async () => {
@@ -202,7 +202,7 @@ async function viewProject(id) {
       <tr><td>${esc(x.name)}${x.color ? ` <span class="muted">(${esc(x.color)})</span>` : ''}</td><td>${esc(x.coat || '')}</td>
         <td class="r">${n(x.plannedQty)}</td><td class="r">${n(x.used)}</td><td class="r">${n(x.thinner)}</td>
         <td>${ur === null ? '-' : `<div class="progress sm ${ur > 100 ? 'over' : ''}"><i style="width:${Math.min(ur, 100)}%"></i></div>${ur.toFixed(1)}%`}</td></tr>`; }).join('')}
-    </table>` : `<p class="muted">등록된 도료가 없습니다. <a href="#/project/${id}/paints">도료 관리</a>에서 먼저 등록하세요.</p>`}
+    </table>` : `<p class="muted">아직 사용한 도료가 없습니다. 일일작업에 도료명과 사용량을 적으면 여기에 모입니다.</p>`}
   </div>
   <div class="card">
     <h3>보고서</h3>
@@ -248,7 +248,7 @@ async function viewPaints(pid) {
   render(`
   ${crumb(p)}
   <h2>도료 관리</h2>
-  <p class="muted">이 공사에서 쓰는 도료를 등록하면 일일작업에서 선택해 사용량을 입력할 수 있습니다. 규정 DFT는 도막두께 판정 기준으로 쓰입니다.</p>
+  <p class="muted">일일작업에 적은 도료가 자동으로 모입니다. 미리 등록하지 않아도 됩니다. 계획량을 적으면 사용률이, 제조사와 색상을 적으면 보고서에 나옵니다.</p>
   ${paints.map(x => `<form class="card pform" data-id="${x.id}">${fields(x)}
     <button class="btn sm primary">수정</button> <button type="button" class="btn sm danger pdel">삭제</button></form>`).join('')}
   <form class="card add pform"><h3>＋ 도료 추가</h3>${fields()}<button class="btn primary">추가</button></form>
@@ -260,6 +260,7 @@ async function viewPaints(pid) {
       const old = f.dataset.id ? paints.find(x => x.id === f.dataset.id) : {};
       Object.assign(old, { projectId: pid, name: g('name'), maker: g('maker'), coat: g('coat'), color: g('color'),
         plannedQty: fnum(g('plannedQty')), unit: g('unit') || 'L', specDft: fnum(g('specDft')) });
+      delete old.auto;   // 직접 고친 도료는 사용 기록이 없어도 남겨 둠
       await Store.savePaint(old); flash(f.dataset.id ? '도료를 수정했습니다.' : '도료를 추가했습니다.'); router();
     };
     const d = $('.pdel', f);
@@ -282,6 +283,21 @@ async function shrink(file, max = 1600, q = 0.82) {   // 사진 축소 (긴 변 
     return (await new Promise(r => c.toBlob(r, 'image/jpeg', q))) || file;
   } catch (_) { return file; }
 }
+// ---- 일지에 바로 적은 도료를 도료 목록과 연결 (도료명·공정·단위가 같으면 같은 도료로 봄)
+const paintKey = (name, coat, unit) => [name, coat, unit].map(s => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase()).join('|');
+async function resolvePaint(pid, paints, u) {
+  const key = paintKey(u.name, u.coat, u.unit), same = x => paintKey(x.name, x.coat, x.unit || 'L') === key;
+  let x = paints.find(x => x.id === u.paintId && same(x)) || paints.find(same);
+  if (!x) {
+    x = { projectId: pid, name: u.name.replace(/\s+/g, ' '), coat: u.coat, unit: u.unit, plannedQty: null, specDft: null, auto: true };
+    await Store.savePaint(x); paints.push(x);
+  }
+  return x.id;
+}
+async function pruneAutoPaints(pid) {   // 도료명을 고치거나 일지를 지워서 아무 데도 안 쓰이는 자동 등록 도료를 정리
+  const used = new Set((await Store.listLogs(pid)).flatMap(l => (l.usages || []).map(u => u.paintId)));
+  for (const x of await Store.listPaints(pid)) if (x.auto && !used.has(x.id)) await Store.deletePaint(x.id);
+}
 async function viewLogForm(pid, lid) {
   const l = lid ? await Store.getLog(lid) : null;
   if (lid && !l) throw new Error('일지를 찾을 수 없습니다.');
@@ -290,11 +306,13 @@ async function viewLogForm(pid, lid) {
   const photos = l ? await Store.listPhotos(lid) : [];
   const prev = l ? null : (await Store.listLogs(pid)).sort(byDate).pop();
   const src = l || prev || {};
-  const usageRow = (u = {}) => `<div class="row usage">
-      <select name="u_paint"><option value="">- 도료 선택 -</option>${paints.map(x => `<option value="${x.id}" ${u.paintId === x.id ? 'selected' : ''}>${esc(x.name)}${x.coat ? ` [${esc(x.coat)}]` : ''}</option>`).join('')}</select>
+  const usageRow = (u = {}) => { const x = paints.find(x => x.id === u.paintId) || {}; return `<div class="row usage" data-pid="${val(x.id)}">
+      <input name="u_name" class="wide" list="paintNames" autocomplete="off" placeholder="도료명 (예: 에폭시 프라이머)" value="${val(x.name)}">
+      <select name="u_coat" aria-label="도료 공정">${opts(COATS, x.coat || ($('#logForm [name=coat]') || {}).value || src.coat)}</select>
       <input name="u_qty" inputmode="decimal" placeholder="사용량" value="${val(u.qty)}">
+      <input name="u_unit" class="unit" list="paintUnits" autocomplete="off" placeholder="단위" aria-label="단위" value="${val(x.unit || 'L')}">
       <input name="u_thinner" inputmode="decimal" placeholder="시너" value="${val(u.thinner)}">
-      <button type="button" class="btn sm x">✕</button></div>`;
+      <button type="button" class="btn sm x">✕</button></div>`; };
   const dftRow = (d = {}) => `<div class="row dft">
       <input name="d_loc" placeholder="측정위치" value="${val(d.location)}">
       <select name="d_coat">${opts(COATS, d.coat)}</select>
@@ -321,7 +339,9 @@ async function viewLogForm(pid, lid) {
     <label>이슬점(℃)<input id="dp" readonly tabindex="-1" placeholder="자동계산"></label>
   </div><p class="muted small">판정 기준: 습도 85% 이하, 강판온도 ≥ 이슬점 + 3℃</p></div>
   <div class="card"><h3>③ 도료 사용량</h3>
-    ${paints.length ? '' : `<p class="err">등록된 도료가 없습니다. <a href="#/project/${pid}/paints">도료 관리</a>에서 먼저 등록하세요.</p>`}
+    <p class="muted small">도료명을 바로 적으세요. 한 번 적은 도료는 다음부터 목록에 나옵니다.</p>
+    <datalist id="paintNames">${[...new Set(paints.map(x => x.name))].map(s => `<option value="${esc(s)}"></option>`).join('')}</datalist>
+    <datalist id="paintUnits"><option value="L"></option><option value="kg"></option><option value="통"></option><option value="캔"></option></datalist>
     <div id="usageRows">${((l && l.usages && l.usages.length) ? l.usages : [{}]).map(usageRow).join('')}</div>
     <button type="button" class="btn sm" id="addUsage">＋ 도료 추가</button></div>
   <div class="card"><h3>④ 도막두께(DFT) 측정 <span class="muted small">선택</span></h3>
@@ -376,8 +396,20 @@ async function viewLogForm(pid, lid) {
     if (!e.target.classList.contains('x')) return;
     const row = e.target.closest('.row'), box = row.parentElement;
     if (box.querySelectorAll('.row').length > 1) row.remove();
-    else { $$('input', row).forEach(i => i.value = ''); const r = $('.dftres', row); if (r) r.textContent = ''; }
+    else { $$('input', row).forEach(i => i.value = i.name === 'u_unit' ? 'L' : ''); const r = $('.dftres', row); if (r) r.textContent = ''; }
   });
+  // 도료: 전에 쓴 도료명을 고르면 공정과 단위를 맞춰 주고, 도료명이 빈 줄은 ①의 공정을 따라감
+  $('#usageRows').addEventListener('change', e => {
+    const r = e.target.closest('.row'); if (!r) return;
+    if (e.target.name === 'u_coat' || e.target.name === 'u_unit') { r.dataset.set = '1'; return; }
+    if (e.target.name !== 'u_name' || r.dataset.set) return;
+    const nm = paintKey(e.target.value), hit = paints.filter(x => paintKey(x.name) === nm), coat = $('[name=u_coat]', r).value;
+    const x = hit.find(x => x.coat === coat) || (hit.length === 1 ? hit[0] : null);
+    if (x) { if (COATS.includes(x.coat)) $('[name=u_coat]', r).value = x.coat; $('[name=u_unit]', r).value = x.unit || 'L'; }
+  });
+  $('#logForm [name=coat]').addEventListener('change', e => $$('#usageRows .row').forEach(r => {
+    if (!r.dataset.set && !$('[name=u_name]', r).value.trim()) $('[name=u_coat]', r).value = e.target.value;
+  }));
   // 기존 사진 삭제
   $$('.ph[data-id] .pdel').forEach(b => b.onclick = async () => {
     if (!confirm('이 사진을 삭제할까요?')) return;
@@ -400,15 +432,18 @@ async function viewLogForm(pid, lid) {
   // 저장
   $('#logForm').onsubmit = async e => {
     e.preventDefault();
+    const noName = $$('#usageRows .row').find(r => !$('[name=u_name]', r).value.trim() && ($('[name=u_qty]', r).value.trim() || $('[name=u_thinner]', r).value.trim()));
+    if (noName) { alert('사용량을 적은 줄에 도료명을 적어 주세요.'); $('[name=u_name]', noName).focus(); return; }
     const btn = $('#saveBtn'); btn.disabled = true; btn.textContent = '저장 중…';
     try {
       await Promise.all(newPhotos.map(x => x.ready));
       const fd = new FormData(e.target), g = k => (fd.get(k) || '').trim();
       const usages = [], dfts = [];
-      $$('#usageRows .row').forEach(r => {
-        const paintId = $('[name=u_paint]', r).value, qty = fnum($('[name=u_qty]', r).value), thinner = fnum($('[name=u_thinner]', r).value);
-        if (paintId && (qty || thinner)) usages.push({ paintId, qty, thinner });
-      });
+      for (const r of $$('#usageRows .row')) {
+        const name = $('[name=u_name]', r).value.trim(); if (!name) continue;
+        const paintId = await resolvePaint(pid, paints, { paintId: r.dataset.pid, name, coat: $('[name=u_coat]', r).value, unit: $('[name=u_unit]', r).value.trim() || 'L' });
+        usages.push({ paintId, qty: fnum($('[name=u_qty]', r).value), thinner: fnum($('[name=u_thinner]', r).value) });
+      }
       $$('#dftRows .row').forEach(r => {
         const rd = parseReadings($('[name=d_read]', r).value);
         if (rd.length) dfts.push({ location: $('[name=d_loc]', r).value.trim(), coat: $('[name=d_coat]', r).value,
@@ -420,7 +455,7 @@ async function viewLogForm(pid, lid) {
         location: g('location'), coat: g('coat'), description: g('description'), issues: g('issues'),
         author: g('author'), usages, dfts });
       if (rec.author) localStorage.setItem('author', rec.author);
-      await Store.saveLog(rec);
+      await Store.saveLog(rec); await pruneAutoPaints(pid);
       for (const box of $$('.ph[data-id]')) await Store.updatePhoto(box.dataset.id, { category: $('.pcat', box).value, caption: $('.pcap', box).value });
       for (const x of newPhotos) if (x.blob) await Store.addPhoto(rec.id, x.blob, $('select', x.el).value, $('input', x.el).value);
       go(`#/log/${rec.id}`);
@@ -473,7 +508,7 @@ async function viewLog(lid) {
   <button class="btn danger sm" id="ldel">이 일지 삭제</button>`);
   $('#ldel').onclick = async () => {
     if (!confirm('이 일일작업과 사진을 모두 삭제할까요?')) return;
-    await Store.deleteLog(lid); flash('일일작업을 삭제했습니다.'); go(`#/project/${l.projectId}`);
+    await Store.deleteLog(lid); await pruneAutoPaints(l.projectId); flash('일일작업을 삭제했습니다.'); go(`#/project/${l.projectId}`);
   };
 }
 
