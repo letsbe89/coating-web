@@ -81,7 +81,8 @@ form.inline input{width:120px;padding:6px;font-size:14px;margin:0}
 .pre{white-space:pre-wrap;margin:0 0 10px}
 .row{display:flex;gap:6px;align-items:center;margin-bottom:8px;flex-wrap:wrap;padding-bottom:8px;border-bottom:1px dashed var(--line)}
 .row input,.row select{margin:0;flex:1 1 90px;min-width:0}
-.row.usage select{flex:2 1 180px}
+.row.usage .wide{flex:3 1 200px}
+.row.usage .unit{flex:0 1 64px}
 .row.dft .wide{flex:3 1 200px}
 .row .x{flex:0 0 auto}
 .dftres{font-size:12px;flex:1 1 100%}
