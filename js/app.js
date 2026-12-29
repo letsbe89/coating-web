@@ -1,6 +1,6 @@
 'use strict';
 // 도장 작업관리 — 웹(브라우저 저장) 버전. 화면/계산/보고서
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const COATS = ['하도', '중도', '상도', '터치업', '기타'];
@@ -55,27 +55,27 @@ function dftStats(d) {      // 판정: 평균 ≥ 규정, 최소 ≥ 규정×80%
 }
 const judge = ok => ok === true ? '합격' : ok === false ? '불합격' : '-';
 
-// ---- 날짜별 묶음: 일지는 구역마다 하나씩, 하루 인원(작업자/관리자)은 공사 정보의 dayCrew에 날짜별로 한 번만 저장
+// ---- 날짜별 묶음: 일지는 구역마다 하나씩, 하루 인원(작업자/관리자)은 공사 정보의 dayCrew에 날짜별로 한 번만 저장 (day.js)
 // 하루 인원을 적기 전의 예전 일지는, 같은 인원이 옮겨 다닌 것으로 보고 가장 많은 구역의 인원을 작업자로 봄
 function dayGroups(logs, dayCrew) {
   const m = new Map();
   for (const l of [...logs].sort(byDate)) { if (!m.has(l.workDate)) m.set(l.workDate, []); m.get(l.workDate).push(l); }
   return [...m].map(([date, ls]) => {
-    const c = (dayCrew || {})[date], w = c ? c.w || 0 : Math.max(...ls.map(l => l.workers || 0)), mg = c ? c.m || 0 : 0;
+    const c = (dayCrew || {})[date], set = c && c.w != null, w = set ? c.w : Math.max(...ls.map(l => l.workers || 0)), mg = set ? c.m || 0 : 0;
     return { date, logs: ls, w, m: mg, workers: w + mg, area: r3(ls.reduce((a, l) => a + (l.area || 0), 0)) };
   });
 }
 const crewText = d => `작업자 ${n(d.w)}명${d.m ? `, 관리자 ${n(d.m)}명` : ''}`;
-async function saveDayCrew(pid, date, crew) {
-  const p = await Store.getProject(pid); if (!p) return;
-  const dc = { ...(p.dayCrew || {}) }, dates = new Set((await Store.listLogs(pid)).map(l => l.workDate));
-  if (crew) dc[date] = crew;
-  for (const k of Object.keys(dc)) if (!dates.has(k)) delete dc[k];   // 일지가 없어진 날은 정리
-  if (JSON.stringify(dc) !== JSON.stringify(p.dayCrew || {})) { p.dayCrew = dc; await Store.saveProject(p); }
+async function pruneDays(pid) {   // 일지가 모두 지워진 날은 하루 정보도 정리 (자재 입고를 적은 날은 재고 계산에 쓰이므로 남김)
+  const p = await Store.getProject(pid); if (!p || !p.dayCrew) return;
+  const dates = new Set((await Store.listLogs(pid)).map(l => l.workDate)), dc = { ...p.dayCrew };
+  for (const k of Object.keys(dc)) if (!dates.has(k) && !Object.keys(dc[k].in || {}).length) delete dc[k];
+  p.dayCrew = dc; await Store.saveProject(p);
 }
 async function summary(pid, d1, d2) {
   const logs = (await Store.listLogs(pid)).filter(l => (!d1 || l.workDate >= d1) && (!d2 || l.workDate <= d2)).sort(byDate);
-  const paints = await Store.listPaints(pid), used = {}, dayList = dayGroups(logs, ((await Store.getProject(pid)) || {}).dayCrew);
+  const paints = await Store.listPaints(pid), used = {}, p = (await Store.getProject(pid)) || {}, dayList = dayGroups(logs, p.dayCrew);
+  const till = d1 ? (await Store.listLogs(pid)).filter(l => !d2 || l.workDate <= d2) : logs;   // 누계는 앱을 쓰기 전 물량까지 더함
   for (const l of logs) for (const u of (l.usages || [])) {
     const k = u.paintId; used[k] = used[k] || { used: 0, thinner: 0 };
     used[k].used += u.qty || 0; used[k].thinner += u.thinner || 0;
@@ -84,7 +84,7 @@ async function summary(pid, d1, d2) {
     logs, dayList, days: dayList.length,
     w: dayList.reduce((a, d) => a + d.w, 0), m: dayList.reduce((a, d) => a + d.m, 0),
     workers: dayList.reduce((a, d) => a + d.workers, 0),
-    area: r3(logs.reduce((a, l) => a + (l.area || 0), 0)),
+    area: r3(logs.reduce((a, l) => a + (l.area || 0), 0)), cumArea: r3((p.baseArea || 0) + till.reduce((a, l) => a + (l.area || 0), 0)),
     paints: paints.map(p => ({ ...p, used: r3(used[p.id]?.used || 0), thinner: r3(used[p.id]?.thinner || 0) })),
   };
 }
@@ -111,7 +111,9 @@ const routes = [
   [/^#\/project\/([\w-]+)\/edit$/, m => viewProjectForm(m[1])],
   [/^#\/project\/([\w-]+)\/paints$/, m => viewPaints(m[1])],
   [/^#\/project\/([\w-]+)\/log\/new(?:\?date=(\d{4}-\d{2}-\d{2}))?$/, m => viewLogForm(m[1], null, m[2])],
-  [/^#\/project\/([\w-]+)\/day\/(\d{4}-\d{2}-\d{2})$/, m => viewDailyReport(m[1], m[2], `#/project/${m[1]}`)],
+  [/^#\/project\/([\w-]+)\/day\/(\d{4}-\d{2}-\d{2})$/, m => viewDay(m[1], m[2])],
+  [/^#\/project\/([\w-]+)\/day\/(\d{4}-\d{2}-\d{2})\/report$/, m => viewDailyReport(m[1], m[2], `#/project/${m[1]}/day/${m[2]}`)],
+  [/^#\/project\/([\w-]+)\/stock$/, m => viewStock(m[1])],
   [/^#\/project\/([\w-]+)\/report(?:\?(.*))?$/, m => viewFinalReport(m[1], new URLSearchParams(m[2] || ''))],
   [/^#\/project\/([\w-]+)$/, m => viewProject(m[1])],
   [/^#\/log\/([\w-]+)\/edit$/, m => viewLogForm(null, m[1])],
@@ -143,11 +145,14 @@ async function viewList() {
   const ps = await Store.listProjects();
   const rows = await Promise.all(ps.map(async p => {
     const logs = await Store.listLogs(p.id);
-    return { p, n: logs.length, area: r3(logs.reduce((a, l) => a + (l.area || 0), 0)), last: logs.map(l => l.workDate).sort().pop() };
+    return { p, n: logs.length, area: r3((p.baseArea || 0) + logs.reduce((a, l) => a + (l.area || 0), 0)), last: logs.map(l => l.workDate).sort().pop() };
   }));
   rows.sort((a, b) => (a.p.closed ? 1 : 0) - (b.p.closed ? 1 : 0) || (b.p.ord || 0) - (a.p.ord || 0));
   const total = rows.reduce((a, r) => a + r.n, 0);
+  // 카카오톡 같은 앱 안의 브라우저는 자료가 따로 저장되고 파일 저장도 막히는 경우가 많음
+  const inApp = /KAKAOTALK|NAVER\(|Instagram|FBAN|FBAV|Line\//i.test(navigator.userAgent);
   render(`
+  ${inApp ? `<div class="notice warn">⚠ <b>지금은 다른 앱 안에서 열린 화면입니다.</b> 여기서 적으면 나중에 자료가 보이지 않을 수 있습니다. 메뉴에서 <b>다른 브라우저로 열기</b>를 누르거나, 주소를 복사해 안드로이드는 크롬, 아이폰은 Safari에서 여세요.</div>` : ''}
   ${backupNotice(total)}
   <div class="bar"><h2>공사 목록</h2><a class="btn primary" href="#/project/new">＋ 새 공사</a></div>
   ${rows.map(({ p, n: cnt, area, last }) => `
@@ -170,12 +175,15 @@ async function viewProjectForm(id) {
     <h2>${id ? '공사 정보 수정' : '새 공사 등록'}</h2>
     <div class="grid">
       <label class="span2">공사명 *<input name="name" value="${val(p.name)}" required></label>
-      ${f('client', '발주처')}${f('contractor', '시공사(용역사)')}${f('location', '공사 위치')}${f('contractNo', '계약번호')}
+      ${f('client', '발주처 (보고서 받는 곳)')}${f('contractor', '공사업체')}${f('location', '공사 위치')}${f('contractNo', '계약번호')}
       ${f('startDate', '착공일', 'type="date"')}${f('endDate', '준공(예정)일', 'type="date"')}
       ${f('plannedArea', '계획 도장면적(㎡)', 'inputmode="decimal"')}${f('manager', '현장 책임자')}
       <label class="span2">도장 사양 / 비고<textarea name="spec" rows="3" placeholder="예) 표면처리 SSPC-SP10, 에폭시 하도 125㎛ + 우레탄 상도 50㎛">${val(p.spec)}</textarea></label>
       ${id ? `<label class="chk"><input type="checkbox" name="closed" ${p.closed ? 'checked' : ''}> 완료된 공사</label>` : ''}
     </div>
+    <details ${p.baseArea || p.baseW || p.baseM ? 'open' : ''}><summary>앱을 쓰기 전에 이미 한 작업이 있으면 (선택)</summary>
+      <p class="muted small">그때까지의 누계를 적으면 보고서의 누계가 이어집니다.</p><div class="grid">
+      ${f('baseArea', '누계 도장면적(㎡)', 'inputmode="decimal"')}${f('baseW', '작업자 출입 누계(명)', 'inputmode="numeric"')}${f('baseM', '관리자 출입 누계(명)', 'inputmode="numeric"')}</div></details>
     <button class="btn primary">저장</button>
     <a class="btn" href="${id ? '#/project/' + id : '#/'}">취소</a>
   </form>
@@ -186,6 +194,7 @@ async function viewProjectForm(id) {
     if (!g('name')) { alert('공사명을 입력하세요.'); return; }
     Object.assign(p, { name: g('name'), client: g('client'), contractor: g('contractor'), location: g('location'),
       contractNo: g('contractNo'), startDate: g('startDate'), endDate: g('endDate'), plannedArea: fnum(g('plannedArea')),
+      baseArea: fnum(g('baseArea')), baseW: fnum(g('baseW')), baseM: fnum(g('baseM')),
       manager: g('manager'), spec: g('spec'), closed: id ? !!fd.get('closed') : false });
     await Store.saveProject(p);
     if (!id) { flash('공사를 등록했습니다.'); go(`#/project/${p.id}`); }
@@ -202,16 +211,17 @@ async function viewProject(id) {
   const p = await needProject(id), s = await summary(id);
   const photoCounts = Object.fromEntries(await Promise.all(s.logs.map(async l => [l.id, (await Store.listPhotos(l.id)).length])));
   const todayCnt = s.logs.filter(l => l.workDate === today()).length;
-  const rate = p.plannedArea ? s.area / p.plannedArea * 100 : null;
+  const rate = p.plannedArea ? s.cumArea / p.plannedArea * 100 : null, months = monthsOf(s.logs);
   render(`
   ${crumb()}
   <div class="bar"><h2>${esc(p.name)}</h2><a class="btn sm" href="#/project/${id}/edit">정보수정</a></div>
   <div class="muted">${esc(p.client || '')} · ${esc(p.location || '')} · ${esc(p.startDate || '')} ~ ${esc(p.endDate || '')}</div>
   <a class="btn primary big block" href="#/project/${id}/log/new">📷 ${todayCnt ? `오늘 다른 구역 입력 (${todayCnt}곳 입력됨)` : `오늘 작업 입력 (${today()})`}</a>
+  ${todayCnt ? `<a class="btn big block" href="#/project/${id}/day/${today()}">📤 오늘 보고하기 (엑셀 보내기)</a>` : ''}
   <div class="kpis">
     <div><small>작업일수</small><b>${s.days}</b>일</div>
     <div><small>연인원</small><b>${s.workers}</b>명<small>작업자 ${s.w} · 관리자 ${s.m}</small></div>
-    <div><small>누계 도장면적</small><b>${n(s.area)}</b>㎡</div>
+    <div><small>누계 도장면적</small><b>${n(s.cumArea)}</b>㎡</div>
     <div><small>진척률</small><b>${rate === null ? '-' : rate.toFixed(1)}</b>%</div>
   </div>
   ${rate !== null ? `<div class="progress"><i style="width:${Math.min(rate, 100)}%"></i></div>` : ''}
@@ -232,15 +242,19 @@ async function viewProject(id) {
       <label>종료일<input type="date" name="to" value="${today()}"></label>
       <div class="span2 btns">
         <button class="btn primary">📄 결과보고서 만들기</button>
-        <button type="button" class="btn" id="xl">📊 엑셀 다운로드</button>
+        <button type="button" class="btn" id="xl">📊 전체 집계 엑셀</button>
       </div>
     </form>
+    ${months.length ? `<h3 class="sec-title">일일 작업 일보 엑셀 (월별)</h3><p class="muted small">한 달에 파일 하나, 작업한 날마다 시트가 하나씩 들어갑니다.</p>
+    <div class="btns"><select id="mon" style="width:auto;margin:0">${months.map(m => `<option value="${m}" ${m === months[months.length - 1] ? 'selected' : ''}>${m.slice(0, 4)}년 ${Number(m.slice(5))}월</option>`).join('')}</select>
+      <button type="button" class="btn primary" id="mx">📊 월별 엑셀 만들기</button></div><div id="mbox"></div>` : ''}
+    <div class="btns" style="margin-top:10px"><a class="btn sm" href="#/project/${id}/stock">자재 시작 재고</a></div>
   </div>
   <h3>일일 작업 내역</h3>
   ${[...s.dayList].reverse().map(d => `
     <div class="bar dayhd"><strong>${esc(d.date)}</strong>
       <span class="muted small">${d.logs.length > 1 ? `${d.logs.length}개 구역 · ` : ''}${crewText(d)} · 면적 ${n(d.area)}㎡</span>
-      <a class="btn sm" href="#/project/${id}/day/${d.date}">📄 일일보고서</a></div>
+      <a class="btn sm" href="#/project/${id}/day/${d.date}">하루 보고</a></div>
     ${d.logs.map(l => { const c = condition(l), q = (l.usages || []).reduce((a, u) => a + (u.qty || 0), 0); return `
     <a class="card link" href="#/log/${l.id}">
       <div class="bar"><strong>${esc(l.location || '(위치 없음)')}</strong>
@@ -253,6 +267,7 @@ async function viewProject(id) {
     e.preventDefault();
     go(`#/project/${id}/report?` + new URLSearchParams(new FormData(e.target)).toString());
   };
+  if ($('#mx')) $('#mx').onclick = () => makeMonth(id, $('#mon').value, $('#mx'), $('#mbox'));
   $('#xl').onclick = () => exportXlsx(id).catch(err => alert('엑셀 만들기 실패: ' + err.message));
 }
 
@@ -281,11 +296,18 @@ async function viewPaints(pid) {
     f.onsubmit = async e => {
       e.preventDefault();
       const fd = new FormData(f), g = k => (fd.get(k) || '').trim();
-      const old = f.dataset.id ? paints.find(x => x.id === f.dataset.id) : {};
+      const old = f.dataset.id ? paints.find(x => x.id === f.dataset.id) : {}, k0 = f.dataset.id ? matKey(old.name, old.unit) : '';
       Object.assign(old, { projectId: pid, name: g('name'), maker: g('maker'), coat: g('coat'), color: g('color'),
         plannedQty: fnum(g('plannedQty')), unit: g('unit') || 'L', specDft: fnum(g('specDft')) });
       delete old.auto;   // 직접 고친 도료는 사용 기록이 없어도 남겨 둠
-      await Store.savePaint(old); flash(f.dataset.id ? '도료를 수정했습니다.' : '도료를 추가했습니다.'); router();
+      await Store.savePaint(old);
+      const k1 = matKey(old.name, old.unit), q = await Store.getProject(pid);
+      if (k0 && k0 !== k1 && !paints.some(x => x !== old && matKey(x.name, x.unit) === k0) && !(q.stock || {})[k1]) {
+        if ((q.stock || {})[k0]) { q.stock[k1] = { ...q.stock[k0], name: old.name, unit: old.unit }; delete q.stock[k0]; }
+        for (const d of Object.values(q.dayCrew || {})) for (const b of [d.in, d.cans]) if (b && b[k0] !== undefined) { b[k1] = b[k0]; delete b[k0]; }
+        await Store.saveProject(q);
+      }
+      flash(f.dataset.id ? '도료를 수정했습니다.' : '도료를 추가했습니다.'); router();
     };
     const d = $('.pdel', f);
     if (d) d.onclick = async () => {
@@ -331,8 +353,6 @@ async function viewLogForm(pid, lid, date) {
   const allLogs = (await Store.listLogs(pid)).sort(byDate), prev = l ? null : allLogs[allLogs.length - 1];
   const day0 = l ? l.workDate : date || today(), mates = d => allLogs.filter(x => x.workDate === d && x.id !== lid);
   const mate = l ? null : mates(day0).pop();   // 같은 날 먼저 적은 구역이 있으면 날씨와 인원만 이어받고, 위치는 새로 적음
-  const crews = p.dayCrew || {}, lastCrew = Object.keys(crews).sort().pop();
-  const crew0 = crews[day0] || (!l && lastCrew ? crews[lastCrew] : {});   // 새 날이면 지난번 인원을 미리 채움
   const src = l || (mate ? { ...mate, location: '' } : prev) || {};
   const usageRow = (u = {}) => { const x = paints.find(x => x.id === u.paintId) || {}; return `<div class="row usage" data-pid="${val(x.id)}">
       <input name="u_name" class="wide" list="paintNames" autocomplete="off" placeholder="도료명 (예: 에폭시 프라이머)" value="${val(x.name)}">
@@ -360,11 +380,7 @@ async function viewLogForm(pid, lid, date) {
     <label>도장면적(㎡)<input name="area" inputmode="decimal" value="${val(l && l.area)}"></label>
     <label class="span2">작성자<input name="author" value="${val(l ? l.author : localStorage.getItem('author') || '')}" placeholder="이름 (다음부터 자동 입력)"></label>
   </div>
-  <div class="notice"><b>하루 인원</b> <span class="small">구역이 여러 곳이어도 그날 나온 인원을 한 번만 적습니다.</span>
-    <div class="grid" style="margin-top:8px">
-      <label>작업자(명) *<input name="crewW" inputmode="numeric" value="${val(crew0.w)}"></label>
-      <label>관리자(명)<input name="crewM" inputmode="numeric" value="${val(crew0.m)}"></label></div>
-    <div class="small" id="dayInfo"></div></div></div>
+  <div class="muted small" id="dayInfo"></div></div>
   <div class="card"><h3>② 도장 환경 <span id="cond" class="tag"></span></h3><div class="grid g4">
     <label>기온(℃)<input name="temp" id="t" inputmode="decimal" value="${val(l && l.temp)}"></label>
     <label>상대습도(%)<input name="humidity" id="rh" inputmode="decimal" value="${val(l && l.humidity)}"></label>
@@ -373,7 +389,7 @@ async function viewLogForm(pid, lid, date) {
   </div><p class="muted small">판정 기준: 습도 85% 이하, 강판온도 ≥ 이슬점 + 3℃</p></div>
   <div class="card"><h3>③ 도료 사용량</h3>
     <p class="muted small">도료명을 바로 적으세요. 한 번 적은 도료는 다음부터 목록에 나옵니다.</p>
-    <datalist id="paintNames">${[...new Set(paints.map(x => x.name))].map(s => `<option value="${esc(s)}"></option>`).join('')}</datalist>
+    <datalist id="paintNames">${[...new Set([...paints.map(x => x.name), ...Object.values(p.stock || {}).map(x => x.name)])].map(s => `<option value="${esc(s)}"></option>`).join('')}</datalist>
     <datalist id="paintUnits"><option value="L"></option><option value="kg"></option><option value="통"></option><option value="캔"></option></datalist>
     <div id="usageRows">${((l && l.usages && l.usages.length) ? l.usages : [{}]).map(usageRow).join('')}</div>
     <button type="button" class="btn sm" id="addUsage">＋ 도료 추가</button></div>
@@ -397,19 +413,22 @@ async function viewLogForm(pid, lid, date) {
     <label>작업 내용<textarea name="description" rows="4" placeholder="예) A동 배관랙 3번 구간 에폭시 하도 도장 완료">${val(l && l.description)}</textarea></label>
     <label>특이사항<textarea name="issues" rows="2" placeholder="예) 오후 강우로 14시 작업 중지">${val(l && l.issues)}</textarea></label></div>
   <div class="savebar">
-    <a class="btn" href="${l ? '#/log/' + l.id : '#/project/' + pid}">취소</a>
-    <button class="btn primary" id="saveBtn">저장</button>
+    <a class="btn" href="${l || mate ? `#/project/${pid}/day/${day0}` : '#/project/' + pid}">취소</a>
+    ${l ? '<button type="button" class="btn danger" id="ldel2">삭제</button>' : ''}<button class="btn primary" id="saveBtn">저장</button>
   </div>
   </form>`);
 
+  if (l) $('#ldel2').onclick = async () => {
+    if (!confirm('이 구역의 작업 내용과 사진을 모두 삭제할까요?')) return;
+    await Store.deleteLog(lid); await pruneAutoPaints(pid); await pruneDays(pid); flash('삭제했습니다.');
+    go(mates(l.workDate).length ? `#/project/${pid}/day/${l.workDate}` : `#/project/${pid}`);
+  };
   // 같은 날 다른 구역
   const updDay = () => {
     const ms = mates($('[name=workDate]').value);
     $('#dayInfo').innerHTML = ms.length ? `이 날 입력한 다른 구역: ${ms.map(x => `<b>${esc(x.location || '(위치 없음)')}</b> ${x.workers || 0}명`).join(', ')}` : '';
   };
-  $('[name=workDate]').addEventListener('change', e => {
-    const c = crews[e.target.value]; if (c) { $('[name=crewW]').value = c.w ?? ''; $('[name=crewM]').value = c.m ?? ''; } updDay(); });
-  updDay();
+  $('[name=workDate]').addEventListener('change', updDay); updDay();
   // 이슬점 / 도장 조건
   const updCond = () => {
     const c = condition({ temp: fnum($('#t').value), humidity: fnum($('#rh').value), steelTemp: fnum($('#st').value) });
@@ -475,10 +494,6 @@ async function viewLogForm(pid, lid, date) {
     e.preventDefault();
     const noName = $$('#usageRows .row').find(r => !$('[name=u_name]', r).value.trim() && ($('[name=u_qty]', r).value.trim() || $('[name=u_thinner]', r).value.trim()));
     if (noName) { alert('사용량을 적은 줄에 도료명을 적어 주세요.'); $('[name=u_name]', noName).focus(); return; }
-    const cw = fnum($('[name=crewW]').value), cm = fnum($('[name=crewM]').value) || 0, here = fnum($('[name=workers]').value) || 0;
-    if (cw === null) { alert('그날 나온 작업자 수를 적어 주세요.'); $('[name=crewW]').focus(); return; }
-    const most = Math.max(here, ...mates($('[name=workDate]').value || today()).map(x => x.workers || 0));
-    if (most > cw + cm) { alert(`한 구역의 작업인원(${most}명)이 하루 인원(${cw + cm}명)보다 많습니다. 다시 확인해 주세요.`); $('[name=crewW]').focus(); return; }
     const btn = $('#saveBtn'); btn.disabled = true; btn.textContent = '저장 중…';
     try {
       await Promise.all(newPhotos.map(x => x.ready));
@@ -501,10 +516,10 @@ async function viewLogForm(pid, lid, date) {
         author: g('author'), usages, dfts });
       if (rec.author) localStorage.setItem('author', rec.author);
       await Store.saveLog(rec); await pruneAutoPaints(pid);
-      await saveDayCrew(pid, rec.workDate, { w: Math.round(cw), m: Math.round(cm) });
+      await pruneDays(pid);
       for (const box of $$('.ph[data-id]')) await Store.updatePhoto(box.dataset.id, { category: $('.pcat', box).value, caption: $('.pcap', box).value });
       for (const x of newPhotos) if (x.blob) await Store.addPhoto(rec.id, x.blob, $('select', x.el).value, $('input', x.el).value);
-      go(`#/log/${rec.id}`);
+      flash('저장했습니다. 다른 구역이 있으면 더 입력하고, 없으면 아래로 내려가며 확인하세요.'); go(`#/project/${pid}/day/${rec.workDate}`);
     } catch (err) {
       console.error(err); btn.disabled = false; btn.textContent = '저장';
       alert('저장하지 못했습니다: ' + (err.message || err) + '\n휴대폰 저장공간이 부족하면 백업 후 오래된 공사를 정리하세요.');
@@ -539,6 +554,7 @@ async function viewLog(lid) {
     <p>하루 인원: <b>${crewText(day)}</b> · 면적 ${n(day.area)}㎡</p>
     ${mates.length ? `<p>다른 구역<br>${mates.map(x => `<a href="#/log/${x.id}">${esc(x.location || '(위치 없음)')}${x.coat ? ` · ${esc(x.coat)}` : ''}</a>`).join('<br>')}</p>
     <p class="muted small">일일보고서는 이 날의 구역을 모두 묶어 하나로 만들어집니다.</p>` : ''}
+    <a class="btn sm primary" href="#/project/${p.id}/day/${l.workDate}">하루 보고</a>
     <a class="btn sm" href="#/project/${p.id}/log/new?date=${l.workDate}">＋ 같은 날 다른 구역 입력</a></div>
   <div class="card"><h3>작업 내용</h3><p class="pre">${esc(l.description || '-')}</p>
     ${l.issues ? `<h3>특이사항</h3><p class="pre">${esc(l.issues)}</p>` : ''}</div>
@@ -560,7 +576,7 @@ async function viewLog(lid) {
   <button class="btn danger sm" id="ldel">이 일지 삭제</button>`);
   $('#ldel').onclick = async () => {
     if (!confirm('이 일일작업과 사진을 모두 삭제할까요?')) return;
-    await Store.deleteLog(lid); await pruneAutoPaints(l.projectId); await saveDayCrew(l.projectId); flash('일일작업을 삭제했습니다.'); go(`#/project/${l.projectId}`);
+    await Store.deleteLog(lid); await pruneAutoPaints(l.projectId); await pruneDays(l.projectId); flash('일일작업을 삭제했습니다.'); go(`#/project/${l.projectId}`);
   };
 }
 
@@ -579,57 +595,6 @@ function reportShell(title, back, body) {
 const photoPages = (photos, title, cap) => chunk(photos, 6).map((c, i, a) => `
   <section class="page"><h2>${esc(title)}${a.length > 1 ? ` (${i + 1}/${a.length})` : ''}</h2>
   <div class="pgrid">${c.map(ph => `<figure><img src="${blobURL(ph.blob)}"><figcaption>${cap(ph)}</figcaption></figure>`).join('')}</div></section>`).join('');
-
-// 같은 날 구역이 여러 곳이면 보고서 하나에 구역별로 나누어 적음
-async function viewDailyReport(pid, date, back) {
-  const p = await needProject(pid), cum = await summary(pid, null, date);
-  const day = cum.dayList.find(d => d.date === date); if (!day) throw new Error('이 날의 작업 기록이 없습니다.');
-  const bs = await Promise.all(day.logs.map(l => logBundle(l.id))), multi = bs.length > 1;
-  const uniq = k => [...new Set(day.logs.map(l => (l[k] || '').trim()).filter(Boolean))].join(', ');
-  const loc = b => esc(b.l.location || '-'), th = multi ? '<th>작업위치</th>' : '', td = b => multi ? `<td>${loc(b)}</td>` : '';
-  const area = r3(day.logs.reduce((a, l) => a + (l.area || 0), 0));
-  const us = bs.flatMap(b => b.usages.map(u => ({ b, u }))), ds = bs.flatMap(b => b.dfts.map(d => ({ b, d })));
-  const texts = k => multi
-    ? bs.filter(b => b.l[k]).map(b => `<b>[${loc(b)}${b.l.coat ? ' · ' + esc(b.l.coat) : ''}]</b>\n${esc(b.l[k])}`).join('\n\n') : esc(bs[0].l[k] || '');
-  // 여러 구역에서 같이 쓴 도료는 하루 합계 줄을 붙임
-  const sums = new Map();
-  us.forEach(({ u }) => { const s = sums.get(u.paintId) || { x: u.paint, qty: 0, thinner: 0, c: 0 }; s.qty += u.qty || 0; s.thinner += u.thinner || 0; s.c++; sums.set(u.paintId, s); });
-  const sumRows = multi ? [...sums.values()].filter(s => s.c > 1).map(s => `<tr class="sum"><td>하루 합계</td><td>${esc(s.x ? s.x.name : '(삭제된 도료)')}</td><td>${esc(s.x?.maker || '')}</td><td>${esc(s.x?.coat || '')}</td>
-        <td>${esc(s.x?.color || '')}</td><td class="r">${n(r3(s.qty))} ${esc(s.x?.unit || '')}</td><td class="r">${n(r3(s.thinner))}</td></tr>`).join('') : '';
-  let no = 0; const h = t => `<h2>${++no}. ${t}</h2>`;
-  reportShell(`일일작업보고서_${date}`, back, `
-  <section class="page">
-    <div class="hd"><h1>도장공사 일일작업보고서</h1>${SIGN}</div>
-    <table class="kv">
-      <tr><th>공사명</th><td colspan="3">${esc(p.name)}</td></tr>
-      <tr><th>발주처</th><td>${esc(p.client || '')}</td><th>시공사</th><td>${esc(p.contractor || '')}</td></tr>
-      <tr><th>작업일자</th><td>${esc(date)}</td><th>날씨</th><td>${esc(uniq('weather'))}</td></tr>
-      <tr><th>작업위치</th><td>${esc(uniq('location'))}</td><th>공정</th><td>${esc(uniq('coat'))}</td></tr>
-      <tr><th>투입인원</th><td>${crewText(day)}</td><th>도장면적</th><td>금일 ${multi || day.logs[0].area != null ? n(area) : '-'} ㎡ / 누계 ${n(cum.area)} ㎡${p.plannedArea ? ` (${(cum.area / p.plannedArea * 100).toFixed(1)}%)` : ''}</td></tr>
-    </table>
-    ${multi ? `${h('구역별 작업 현황')}
-    <table class="grid"><tr><th>작업위치</th><th>공정</th><th>작업인원(명)</th><th>도장면적(㎡)</th></tr>
-      ${bs.map(b => `<tr>${td(b)}<td>${esc(b.l.coat || '')}</td><td class="r">${b.l.workers || 0}</td><td class="r">${n(b.l.area)}</td></tr>`).join('')}
-      <tr class="sum"><td colspan="2">하루 합계 (${bs.length}개 구역)</td><td class="r">${crewText(day)}</td><td class="r">${n(area)}</td></tr></table>
-    <p class="note">※ 하루 합계의 인원은 그날 나온 인원입니다. 구역별 작업인원을 더한 수가 아닙니다.</p>` : ''}
-    ${h('도장 환경')}
-    <table class="grid"><tr>${th}<th>기온(℃)</th><th>상대습도(%)</th><th>강판온도(℃)</th><th>이슬점(℃)</th><th>판정</th></tr>
-      ${bs.map(b => { const l = b.l, c = condition(l); return `<tr>${td(b)}<td>${n(l.temp)}</td><td>${n(l.humidity)}</td><td>${n(l.steelTemp)}</td><td>${n(c.dp)}</td><td class="${c.ok === false ? 'bad' : ''}">${esc(c.msg)}</td></tr>`; }).join('')}</table>
-    ${h('작업 내용')}<div class="box pre">${texts('description')}</div>
-    ${h('도료 사용량')}
-    <table class="grid"><tr>${th}<th>도료명</th><th>제조사</th><th>공정</th><th>색상</th><th>사용량</th><th>시너</th></tr>
-      ${us.map(({ b, u }) => `<tr>${td(b)}<td>${esc(u.paint ? u.paint.name : '(삭제된 도료)')}</td><td>${esc(u.paint?.maker || '')}</td><td>${esc(u.paint?.coat || '')}</td>
-        <td>${esc(u.paint?.color || '')}</td><td class="r">${n(u.qty)} ${esc(u.paint?.unit || '')}</td><td class="r">${n(u.thinner)}</td></tr>`).join('') || `<tr><td colspan="${multi ? 7 : 6}">기록 없음</td></tr>`}${sumRows}</table>
-    ${ds.length ? `${h('도막두께(DFT) 측정')}
-    <table class="grid"><tr>${th}<th>측정위치</th><th>공정</th><th>규정(㎛)</th><th>측정값(㎛)</th><th>평균</th><th>최소</th><th>최대</th><th>판정</th></tr>
-      ${ds.map(({ b, d }) => { const st = dftStats(d); return `<tr>${td(b)}<td>${esc(d.location)}</td><td>${esc(d.coat)}</td><td class="r">${n(d.spec)}</td><td>${esc(d.readings)}</td>
-        <td class="r">${n(st.avg)}</td><td class="r">${n(st.min)}</td><td class="r">${n(st.max)}</td><td class="${st.ok === false ? 'bad' : ''}">${judge(st.ok)}</td></tr>`; }).join('')}</table>` : ''}
-    ${h('특이사항')}<div class="box pre">${texts('issues') || '없음'}</div>
-    <div class="foot">작성자: ${esc(uniq('author'))} · 출력: ${Store.stamp()}</div>
-  </section>
-  ${photoPages(bs.flatMap(b => b.photos.map(ph => ({ ...ph, location: b.l.location }))), `사진대지 (${date})`,
-    ph => `<b>[${esc(ph.category)}]</b> ${multi && ph.location ? esc(ph.location) + (ph.caption ? ' · ' : '') : ''}${esc(ph.caption || (multi ? '' : ph.location) || '')}`)}`);
-}
 
 async function viewFinalReport(pid, q) {
   const p = await needProject(pid), d1 = q.get('from') || null, d2 = q.get('to') || null;
@@ -667,8 +632,8 @@ async function viewFinalReport(pid, q) {
     </table>
     <h2>2. 작업 실적 요약</h2>
     <table class="grid"><tr><th>작업일수</th><th>연인원</th><th>도장면적 계</th><th>계획면적</th><th>진척률</th><th>DFT 합격률</th></tr>
-      <tr><td>${s.days} 일</td><td>${s.workers} 명<br>(작업자 ${s.w}, 관리자 ${s.m})</td><td>${n(s.area)} ㎡</td><td>${n(p.plannedArea)} ㎡</td>
-        <td>${p.plannedArea ? (s.area / p.plannedArea * 100).toFixed(1) + ' %' : '-'}</td>
+      <tr><td>${s.days} 일</td><td>${s.workers} 명<br>(작업자 ${s.w}, 관리자 ${s.m})</td><td>${n(s.area)} ㎡${s.cumArea !== s.area ? `<br>(누계 ${n(s.cumArea)} ㎡)` : ''}</td><td>${n(p.plannedArea)} ㎡</td>
+        <td>${p.plannedArea ? (s.cumArea / p.plannedArea * 100).toFixed(1) + ' %' : '-'}</td>
         <td>${judged.length ? `${(pass / judged.length * 100).toFixed(1)} % (${pass}/${judged.length})` : '-'}</td></tr></table>
     <h2>3. 도료 사용 현황</h2>
     <table class="grid"><tr><th>도료명</th><th>제조사</th><th>공정</th><th>색상</th><th>계획량</th><th>사용량</th><th>시너</th><th>사용률</th></tr>
@@ -734,7 +699,7 @@ async function makeBackup() {
   const photos = data.photos.map(ph => {
     const ext = (ph.type || '').includes('png') ? 'png' : 'jpg', file = `photos/${ph.id}.${ext}`;
     files.push({ name: file, data: ph.blob });
-    const { blob, ...meta } = ph; return { ...meta, file };
+    const { blob, small, ...meta } = ph; return { ...meta, file };   // small은 엑셀용 축소본이라 백업에 넣지 않음
   });
   const json = { format: BACKUP_FORMAT, version: 1, app: APP_VERSION, exportedAt: Store.stamp(),
                  projects: data.projects, paints: data.paints, logs: data.logs, photos };
@@ -781,10 +746,10 @@ async function viewSettings() {
   <div class="card"><h3>백업 / 복원</h3>
     <p class="muted small">모든 공사·일지·사진을 zip 파일 하나로 저장합니다. 휴대폰을 바꾸거나 다른 기기로 옮길 때, 나중에 PC 서버로 옮길 때 이 파일을 씁니다.</p>
     <div class="btns">
-      <button class="btn primary" id="bk">💾 백업 파일 저장</button>
+      <button class="btn primary" id="bk">💾 백업 파일 만들기</button>
       <label class="btn">📂 백업 파일로 복원<input type="file" accept=".zip,application/zip" hidden id="rs"></label>
     </div>
-    <p class="muted small" id="bkmsg"></p>
+    <div id="bkmsg"></div>
   </div>
   <div class="card"><h3>기본 작성자</h3>
     <form id="af" class="btns"><input name="author" value="${val(localStorage.getItem('author') || '')}" placeholder="이름" style="max-width:220px;margin:0"><button class="btn">저장</button></form>
@@ -799,13 +764,10 @@ async function viewSettings() {
   $('#bk').onclick = async () => {
     const b = $('#bk'); b.disabled = true; b.textContent = '백업 파일 만드는 중…';
     try {
-      const blob = await makeBackup(), d = new Date();
-      // 백업 파일명은 영문으로 (일부 브라우저가 한글 다운로드 파일명을 'download'로 바꾸는 경우 대비)
-      const name = `coating_backup_${today().replace(/-/g, '')}_${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}.zip`;
-      download(blob, name); localStorage.setItem('lastBackup', String(Date.now()));
-      $('#bkmsg').textContent = `저장됨: ${name} (${mb(blob.size)}) — 다운로드 폴더를 확인하세요.`;
+      const blob = await makeBackup(), name = backupName();   // 백업 파일명은 영문으로 (한글 파일명을 바꾸는 브라우저 대비)
+      offerFile($('#bkmsg'), blob, name, () => localStorage.setItem('lastBackup', String(Date.now())));
     } catch (e) { alert('백업 실패: ' + e.message); }
-    b.disabled = false; b.textContent = '💾 백업 파일 저장';
+    b.disabled = false; b.textContent = '💾 백업 파일 만들기';
   };
   $('#rs').onchange = async e => {
     const f = e.target.files[0]; e.target.value = ''; if (!f) return;
