@@ -109,7 +109,10 @@ input[type=date]{min-width:0;-webkit-appearance:none;appearance:none;min-height:
 .warnt{color:var(--bad)}
 .scroll{overflow-x:auto}
 .stock input{width:72px;padding:6px;margin:0;font-size:16px;text-align:right}
-.row.mat .wide{flex:3 1 150px}.row.mat .unit{flex:0 1 56px}
+.row.usage .th{flex:1 1 120px}
+.row.mat b.wide{font-size:15px}
+.row.mat .wide{flex:3 1 130px}.row.mat input:not(.wide):not(.unit){flex:1 1 64px}
+.stock td{padding-top:4px;padding-bottom:4px}.stock td:first-child{min-width:96px;word-break:keep-all}.row.mat .unit{flex:0 1 56px}
 details{margin:6px 0 12px}summary{cursor:pointer;color:var(--brand-ink2);padding:6px 0}
 .notice.warn b{color:var(--bad)}
 .meter{height:8px;background:var(--brand-tint2);border-radius:5px;overflow:hidden;margin:6px 0}
