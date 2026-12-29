@@ -105,6 +105,7 @@ input[type=date]{min-width:0;-webkit-appearance:none;appearance:none;min-height:
 .notice{background:var(--brand-tint);border:1px solid var(--brand-50);border-radius:10px;padding:10px 12px;font-size:13px;margin:10px 0}
 .notice.warn{background:var(--bad-bg);border-color:#F1B0AA;color:var(--bad)}
 .notice b{color:var(--ink)}
+.dayhd{margin-top:16px}
 .notice.warn b{color:var(--bad)}
 .meter{height:8px;background:var(--brand-tint2);border-radius:5px;overflow:hidden;margin:6px 0}
 .meter i{display:block;height:100%;background:var(--brand)}
