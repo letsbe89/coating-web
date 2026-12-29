@@ -15,19 +15,40 @@ function nextWorkday(s) {   // 다음 평일 (화면에서 바꿀 수 있음)
 }
 
 // ---------------------------------------------------------------- 자재 재고 (도료명과 단위가 같으면 같은 자재)
-const matKey = (name, unit) => paintKey(name, '', unit || 'L');
-const THINNER = '시너';
+// 자재 LIST 양식의 품명. 이 순서대로 늘 나오고, 다른 자재는 그 뒤에 붙음
+const MATS = ['애니탄 회색', '애니탄 황색', '애니탄 적색', '애니탄 백색', '애니탄 기계색', '만능프라이머백색', '수성내부용백색', '수성외부용백색', '수성내부아이보리', '수성외부아이보리',
+  '노면표지용백색', '노면표지용황색', '노면표지용흑색', '노면표지용청색', '에폭시 신너', '우레탄 신너', '애니탄 살구색', '심화(적색)', '은분', '600도 내열하도', '600 내열 상도', '중방식용코레탄', '인터네셔널', '믹싱리퀴드', '크린폭시3100'];
+// 띄어쓰기만 다르면 같은 자재. 키는 도료명||단위
+const matKey = (name, unit) => [name, '', unit || 'L'].map(s => String(s || '').replace(/\s+/g, '').toLowerCase()).join('|');
+const MAT_KEYS = Object.fromEntries(MATS.map(x => [matKey(x, 'L'), x]));
+const formName = name => MAT_KEYS[matKey(name, 'L')] || String(name || '').trim().replace(/\s+/g, ' ');   // 띄어쓰기만 다르면 양식의 품명으로
+const THINNER = '시너';   // 종류를 고르지 않은 시너 (예전 기록)
+const isThinner = s => /신너|시너|희석제/.test(s);
+const thinnerNames = p => [...new Set([...MATS, ...Object.values(p.stock || {}).map(x => x.name)].filter(s => isThinner(s) && s !== THINNER))];
+// 예전 버전은 품명의 띄어쓰기까지 키에 넣었으므로, 읽을 때 맞추고 같은 자재는 하나로 합침
+function fixMats(p) {
+  const old = o => o && Object.keys(o).some(k => /\s/.test(k)), plus = (a, b) => a == null ? b ?? null : b == null ? a : r3(a + b);
+  const join = (o, f) => { const out = {}; for (const [k, v] of Object.entries(o)) { const q = k.replace(/\s+/g, ''); out[q] = out[q] === undefined ? v : f(out[q], v); } return out; };
+  if (!p) return p;
+  if (old(p.stock)) p.stock = join(p.stock, (a, b) => ({ ...b, ...a, s: plus(a.s, b.s), c: plus(a.c, b.c) }));
+  for (const d of Object.values(p.dayCrew || {})) {
+    if (old(d.in)) d.in = join(d.in, (a, b) => [plus(a[0], b[0]), plus(a[1], b[1])]);
+    if (old(d.cans)) d.cans = join(d.cans, plus);
+  }
+  return p;
+}
 function stockRows(p, logs, paints, date) {
   const pm = Object.fromEntries(paints.map(x => [x.id, x])), mats = new Map(), days = p.dayCrew || {};
   const mat = (name, unit) => { const k = matKey(name, unit); if (!mats.has(k)) mats.set(k, { key: k, name, unit: unit || 'L', reg: false, s: null, c: null, ub: 0, u: 0, ib: 0, i: null, seen: false }); return mats.get(k); };
+  for (const x of MATS) mat(x, 'L');
   for (const [k, v] of Object.entries(p.stock || {})) {
     if (v.from && v.from > date) continue;
-    const m = { ...mat(v.name, v.unit), key: k, reg: true, s: v.s ?? null, c: v.c ?? null }; mats.set(k, m);
+    const m = { ...mat(formName(v.name), v.unit), key: k, reg: true, s: v.s ?? null, c: v.c ?? null }; mats.set(k, m);
   }
   for (const l of logs) {
     if (l.workDate > date) continue;
     const put = (name, unit, q) => { if (!q) return; const m = mat(name, unit); if (l.workDate === date) m.u += q; else m.ub += q; };
-    for (const u of l.usages || []) { const x = pm[u.paintId]; if (x) put(x.name, x.unit, u.qty); put(THINNER, 'L', u.thinner); }
+    for (const u of l.usages || []) { const x = pm[u.paintId]; if (x) put(formName(x.name), x.unit, u.qty); put(u.th || THINNER, 'L', u.thinner); }
   }
   for (const d of Object.keys(days).sort()) {
     if (d > date) break;
@@ -66,7 +87,7 @@ function areaLines(a) {
   const { l, usages } = a;
   return { title: [l.location || '(위치 없음)', l.coat].filter(Boolean).join(' · '), lines: [
     ...(l.description ? l.description.split('\n') : []),
-    ...usages.map(u => `${u.paint ? u.paint.name : '(삭제된 도료)'}${u.qty != null ? ` ${n(u.qty)}${u.paint?.unit || 'L'}` : ''}${u.thinner ? ` + 시너 ${n(u.thinner)}L` : ''}`),
+    ...usages.map(u => `${u.paint ? u.paint.name : '(삭제된 도료)'}${u.qty != null ? ` ${n(u.qty)}${u.paint?.unit || 'L'}` : ''}${u.thinner ? ` + ${u.th || THINNER} ${n(u.thinner)}L` : ''}`),
     `면적: ${n(l.area)}㎡ · 작업인원 ${l.workers || 0}명`] };
 }
 const issueText = areas => areas.filter(a => a.l.issues).map(a => (areas.length > 1 ? `[${a.l.location || '-'}] ` : '') + a.l.issues).join('\n');
@@ -259,12 +280,12 @@ async function viewDay(pid, date) {
     <label class="span2">작업 계획<textarea name="plan" rows="3" placeholder="예) A동 배관랙 중도 도장">${val(d.plan)}</textarea></label>
     <label>새로 오는 작업자(명)${num('name="nw"', d.nw || null)}</label><label>새로 오는 관리자(명)${num('name="nm"', d.nm || null)}</label></div>
     <p class="muted small">안전교육을 받아야 하는, 처음 오는 사람만 적습니다. 없으면 비워 두세요.</p></div>
-  <div class="card"><h3>④ 자재 재고</h3><p class="muted small">오늘 들어온 자재만 적으세요. 사용량은 작업 구역에 적은 도료에서 자동으로 뺍니다.</p>
+  <div class="card"><h3>④ 자재 재고</h3><p class="muted small">오늘 들어온 자재만 입고 칸에 적으세요. 사용량은 작업 구역에 적은 도료에서 자동으로 뺍니다.</p>
     <div class="scroll"><table class="tbl stock"><tr><th>품명</th><th class="r">전일</th><th>입고</th><th class="r">사용</th><th class="r">재고</th>${cans ? '<th>입고(말)</th><th>재고(말)</th>' : ''}</tr>
     ${d.stock.map(m => `<tr data-key="${esc(m.key)}"><td>${esc(m.name)}${m.unit !== 'L' ? ` <span class="muted">(${esc(m.unit)})</span>` : ''}</td><td class="r">${amt(m.prev) || '-'}</td><td>${num('class="sin"', m.in)}</td>
       <td class="r">${amt(m.used) || '-'}</td><td class="r send">${amt(m.end) || '-'}</td>${cans ? `<td>${num('class="sic"', m.inC)}</td><td>${num('class="sec"', m.typedC, `placeholder="${amt(m.endC)}"`)}</td>` : ''}</tr>`).join('') || '<tr><td colspan="7" class="muted">아직 자재가 없습니다.</td></tr>'}</table></div>
     <p class="err" id="neg" style="display:none">재고가 0보다 작은 자재가 있습니다. 입고량이나 시작 재고를 확인하세요.</p>
-    <div class="btns"><input id="newMat" placeholder="새로 들어온 자재 이름" autocomplete="off" style="max-width:220px;margin:0"><button type="button" class="btn sm" id="addMat">＋ 자재 추가</button>
+    <div class="btns"><input id="newMat" placeholder="표에 없는 자재 이름" autocomplete="off" style="max-width:220px;margin:0"><button type="button" class="btn sm" id="addMat">＋ 자재 추가</button>
       <a class="btn sm" href="#/project/${pid}/stock">시작 재고 적기</a></div></div>
   </form>
   <div class="card"><h3>⑤ 보고 파일</h3>
@@ -293,8 +314,9 @@ async function viewDay(pid, date) {
   let chain = Promise.resolve(); const queue = () => (chain = chain.then(save).then(redraw).catch(e => alert('저장하지 못했습니다: ' + (e.message || e))));
   f.addEventListener('change', e => { if (e.target.id !== 'newMat') { queue(); $('#fbox').innerHTML = ''; } });
   $('#addMat').onclick = async () => {
-    const name = $('#newMat').value.trim(); if (!name) { $('#newMat').focus(); return; }
-    await queue(); const cur = await Store.getProject(pid), k = matKey(name, 'L');
+    const name = formName($('#newMat').value), k = matKey(name, 'L'); if (!name) { $('#newMat').focus(); return; }
+    const has = $$('tr[data-key]', f).find(tr => tr.dataset.key === k); if (has) { $('#newMat').value = ''; $('.sin', has).focus(); return; }   // 이미 있는 자재면 그 줄로
+    await queue(); const cur = await Store.getProject(pid);
     if (!(cur.stock || {})[k]) { cur.stock = { ...(cur.stock || {}), [k]: { name, unit: 'L', from: date } }; await Store.saveProject(cur); }
     const y = window.scrollY; await viewDay(pid, date); window.scrollTo(0, y);
   };
@@ -310,13 +332,14 @@ async function viewDay(pid, date) {
 
 // ---------------------------------------------------------------- 자재 시작 재고
 async function viewStock(pid) {
-  const p = await needProject(pid), rows = Object.entries(p.stock || {});
-  const line = (k = '', v = {}) => `<div class="row mat" data-key="${esc(k)}"><input class="wide" name="name" placeholder="품명" value="${val(v.name)}"><input class="unit" name="unit" placeholder="단위" value="${val(v.unit || 'L')}">
-    <input name="s" inputmode="decimal" placeholder="재고(리터)" value="${val(v.s)}"><input name="c" inputmode="decimal" placeholder="말" value="${val(v.c)}"><button type="button" class="btn sm x">✕</button></div>`;
+  const p = await needProject(pid), all = p.stock || {}, rows = [...Object.entries(MAT_KEYS).map(([k, name]) => [k, { unit: 'L', ...all[k], name }]), ...Object.entries(all).filter(([k]) => !MAT_KEYS[k])];
+  const line = (k = '', v = {}) => `<div class="row mat" data-key="${esc(k)}">${MAT_KEYS[k] ? `<b class="wide">${esc(v.name)}</b><input type="hidden" name="name" value="${val(v.name)}"><input type="hidden" name="unit" value="L">`
+    : `<input class="wide" name="name" placeholder="품명" value="${val(v.name)}"><input class="unit" name="unit" placeholder="단위" value="${val(v.unit || 'L')}">`}
+    <input name="s" inputmode="decimal" placeholder="리터" value="${val(v.s)}"><input name="c" inputmode="decimal" placeholder="말" value="${val(v.c)}">${MAT_KEYS[k] ? '' : '<button type="button" class="btn sm x">✕</button>'}</div>`;
   render(`
   ${crumb(p)}<h2>자재 시작 재고</h2>
   <p class="muted">앱을 쓰기 시작할 때 창고에 남아 있던 양입니다. 한 번만 적으면 그 뒤 재고는 입고와 사용으로 계산됩니다. 모르면 비워 두어도 됩니다.</p>
-  <form id="sf" class="card"><div id="mats">${(rows.length ? rows : [['', {}]]).map(([k, v]) => line(k, v)).join('')}</div>
+  <form id="sf" class="card"><div id="mats">${rows.map(([k, v]) => line(k, v)).join('')}</div>
     <button type="button" class="btn sm" id="addm">＋ 자재 추가</button>
     <label class="chk" style="margin-top:12px"><input type="checkbox" name="useCans" ${p.useCans ? 'checked' : ''}> 하루 보고에서 말(통) 수도 적기</label>
     <div class="btns"><button class="btn primary">저장</button><button type="button" class="btn" id="sb">취소</button></div></form>`);
@@ -326,10 +349,11 @@ async function viewStock(pid) {
   $('#sf').onsubmit = async e => {
     e.preventDefault(); const cur = await Store.getProject(pid), out = {}, move = {};
     for (const r of $$('#mats .row')) {
-      const v = k => $(`[name=${k}]`, r).value.trim(), name = v('name'); if (!name) continue;
+      const v = k => $(`[name=${k}]`, r).value.trim(), name = formName(v('name')); if (!name) continue;
       const unit = v('unit') || 'L', k = matKey(name, unit), old = r.dataset.key;
       if (out[k]) { alert(`같은 자재가 두 번 있습니다: ${name}`); return; }
       const from = ((cur.stock || {})[old] || {}).from, s = fnum(v('s')), c = fnum(v('c'));
+      if (MAT_KEYS[k] && s === null && c === null) { if (old && old !== k) move[old] = k; continue; }   // 양식에 있는 자재는 적은 값이 있을 때만 저장
       out[k] = { name, unit, s, c, ...(from && s === null && c === null ? { from } : {}) }; if (old && old !== k) move[old] = k;
     }
     // 품명을 고치면 그동안 적은 입고와 말 수도 새 이름으로 옮김

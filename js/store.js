@@ -73,7 +73,7 @@ const Store = (() => {
 
   // ---- 공사 ----
   const listProjects = () => all('projects');
-  const getProject = id => get('projects', id);
+  const getProject = async id => fixMats(await get('projects', id));   // 자재 이름 맞추기는 day.js
   function saveProject(p) {
     askPersist();
     if (!p.id) { p.id = uid(); p.createdAt = stamp(); p.ord = nextOrd(); }

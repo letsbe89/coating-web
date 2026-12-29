@@ -1,6 +1,6 @@
 'use strict';
 // 도장 작업관리 — 웹(브라우저 저장) 버전. 화면/계산/보고서
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const COATS = ['하도', '중도', '상도', '터치업', '기타'];
@@ -330,12 +330,12 @@ async function shrink(file, max = 1600, q = 0.82) {   // 사진 축소 (긴 변 
   } catch (_) { return file; }
 }
 // ---- 일지에 바로 적은 도료를 도료 목록과 연결 (도료명·공정·단위가 같으면 같은 도료로 봄)
-const paintKey = (name, coat, unit) => [name, coat, unit].map(s => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase()).join('|');
+const paintKey = (name, coat, unit) => [name, coat, unit].map(s => String(s || '').replace(/\s+/g, '').toLowerCase()).join('|');   // 띄어쓰기는 구분하지 않음
 async function resolvePaint(pid, paints, u) {
   const key = paintKey(u.name, u.coat, u.unit), same = x => paintKey(x.name, x.coat, x.unit || 'L') === key;
   let x = paints.find(x => x.id === u.paintId && same(x)) || paints.find(same);
   if (!x) {
-    x = { projectId: pid, name: u.name.replace(/\s+/g, ' '), coat: u.coat, unit: u.unit, plannedQty: null, specDft: null, auto: true };
+    x = { projectId: pid, name: formName(u.name), coat: u.coat, unit: u.unit, plannedQty: null, specDft: null, auto: true };
     await Store.savePaint(x); paints.push(x);
   }
   return x.id;
@@ -355,11 +355,12 @@ async function viewLogForm(pid, lid, date) {
   const mate = l ? null : mates(day0).pop();   // 같은 날 먼저 적은 구역이 있으면 날씨와 인원만 이어받고, 위치는 새로 적음
   const src = l || (mate ? { ...mate, location: '' } : prev) || {};
   const usageRow = (u = {}) => { const x = paints.find(x => x.id === u.paintId) || {}; return `<div class="row usage" data-pid="${val(x.id)}">
-      <input name="u_name" class="wide" list="paintNames" autocomplete="off" placeholder="도료명 (예: 에폭시 프라이머)" value="${val(x.name)}">
+      <input name="u_name" class="wide" list="paintNames" autocomplete="off" placeholder="도료명 (고르거나 적기)" value="${val(x.name)}">
       <select name="u_coat" aria-label="도료 공정">${opts(COATS, x.coat || ($('#logForm [name=coat]') || {}).value || src.coat)}</select>
       <input name="u_qty" inputmode="decimal" placeholder="사용량" value="${val(u.qty)}">
       <input name="u_unit" class="unit" list="paintUnits" autocomplete="off" placeholder="단위" aria-label="단위" value="${val(x.unit || 'L')}">
-      <input name="u_thinner" inputmode="decimal" placeholder="시너" value="${val(u.thinner)}">
+      <input name="u_thinner" inputmode="decimal" placeholder="신너(L)" value="${val(u.thinner)}">
+      <select name="u_th" class="th" aria-label="신너 종류"><option value="">신너 종류</option>${[...thinnerNames(p), THINNER].map(s => `<option value="${esc(s)}" ${s === (u.th || (u.thinner ? THINNER : '')) ? 'selected' : ''}>${s === THINNER ? '기타 신너' : esc(s)}</option>`).join('')}</select>
       <button type="button" class="btn sm x">✕</button></div>`; };
   const dftRow = (d = {}) => `<div class="row dft">
       <input name="d_loc" placeholder="측정위치" value="${val(d.location)}">
@@ -388,8 +389,8 @@ async function viewLogForm(pid, lid, date) {
     <label>이슬점(℃)<input id="dp" readonly tabindex="-1" placeholder="자동계산"></label>
   </div><p class="muted small">판정 기준: 습도 85% 이하, 강판온도 ≥ 이슬점 + 3℃</p></div>
   <div class="card"><h3>③ 도료 사용량</h3>
-    <p class="muted small">도료명을 바로 적으세요. 한 번 적은 도료는 다음부터 목록에 나옵니다.</p>
-    <datalist id="paintNames">${[...new Set([...paints.map(x => x.name), ...Object.values(p.stock || {}).map(x => x.name)])].map(s => `<option value="${esc(s)}"></option>`).join('')}</datalist>
+    <p class="muted small">도료명 칸을 누르면 자재 LIST의 품명이 나옵니다. 고르거나 새 이름을 바로 적으세요.</p>
+    <datalist id="paintNames">${[...new Set([...MATS, ...paints.map(x => formName(x.name)), ...Object.values(p.stock || {}).map(x => formName(x.name))])].map(s => `<option value="${esc(s)}"></option>`).join('')}</datalist>
     <datalist id="paintUnits"><option value="L"></option><option value="kg"></option><option value="통"></option><option value="캔"></option></datalist>
     <div id="usageRows">${((l && l.usages && l.usages.length) ? l.usages : [{}]).map(usageRow).join('')}</div>
     <button type="button" class="btn sm" id="addUsage">＋ 도료 추가</button></div>
@@ -494,6 +495,8 @@ async function viewLogForm(pid, lid, date) {
     e.preventDefault();
     const noName = $$('#usageRows .row').find(r => !$('[name=u_name]', r).value.trim() && ($('[name=u_qty]', r).value.trim() || $('[name=u_thinner]', r).value.trim()));
     if (noName) { alert('사용량을 적은 줄에 도료명을 적어 주세요.'); $('[name=u_name]', noName).focus(); return; }
+    const noTh = $$('#usageRows .row').find(r => fnum($('[name=u_thinner]', r).value) && !$('[name=u_th]', r).value);
+    if (noTh) { alert('어느 신너를 썼는지 골라 주세요.'); $('[name=u_th]', noTh).focus(); return; }
     const btn = $('#saveBtn'); btn.disabled = true; btn.textContent = '저장 중…';
     try {
       await Promise.all(newPhotos.map(x => x.ready));
@@ -502,7 +505,7 @@ async function viewLogForm(pid, lid, date) {
       for (const r of $$('#usageRows .row')) {
         const name = $('[name=u_name]', r).value.trim(); if (!name) continue;
         const paintId = await resolvePaint(pid, paints, { paintId: r.dataset.pid, name, coat: $('[name=u_coat]', r).value, unit: $('[name=u_unit]', r).value.trim() || 'L' });
-        usages.push({ paintId, qty: fnum($('[name=u_qty]', r).value), thinner: fnum($('[name=u_thinner]', r).value) });
+        usages.push({ paintId, qty: fnum($('[name=u_qty]', r).value), thinner: fnum($('[name=u_thinner]', r).value), ...(fnum($('[name=u_thinner]', r).value) ? { th: $('[name=u_th]', r).value } : {}) });
       }
       $$('#dftRows .row').forEach(r => {
         const rd = parseReadings($('[name=d_read]', r).value);
@@ -561,7 +564,7 @@ async function viewLog(lid) {
   <div class="card"><h3>도료 사용량</h3>
     ${usages.length ? `<table class="tbl"><tr><th>도료</th><th>공정</th><th class="r">사용량</th><th class="r">시너</th></tr>
       ${usages.map(u => `<tr><td>${esc(u.paint ? u.paint.name : '(삭제된 도료)')}</td><td>${esc(u.paint ? u.paint.coat || '' : '')}</td>
-        <td class="r">${n(u.qty)} ${esc(u.paint ? u.paint.unit || '' : '')}</td><td class="r">${n(u.thinner)}</td></tr>`).join('')}</table>`
+        <td class="r">${n(u.qty)} ${esc(u.paint ? u.paint.unit || '' : '')}</td><td class="r">${n(u.thinner)}${u.thinner && u.th && u.th !== THINNER ? `<br><span class="small muted">${esc(u.th)}</span>` : ''}</td></tr>`).join('')}</table>`
       : '<p class="muted">기록 없음</p>'}</div>
   ${dfts.length ? `<div class="card"><h3>도막두께 측정</h3><table class="tbl">
     <tr><th>위치</th><th>공정</th><th class="r">규정</th><th>측정값(㎛)</th><th class="r">평균</th><th class="r">최소</th><th>판정</th></tr>
@@ -678,14 +681,14 @@ async function exportXlsx(pid) {
     return [d.date, d.logs.length, d.logs.map(l => l.location).filter(Boolean).join(', '), d.w, d.m, d.workers, d.area, cumDay]; });
   days.push(['합계', null, null, s.w, s.m, s.workers, s.area, null]);
   const usage = s.logs.flatMap(l => (l.usages || []).map(u => { const x = pm[u.paintId] || {};
-    return [l.workDate, l.location, x.name || '(삭제된 도료)', x.maker, x.coat, x.color, u.qty, u.thinner, x.unit]; }));
+    return [l.workDate, l.location, x.name || '(삭제된 도료)', x.maker, x.coat, x.color, u.qty, u.thinner, x.unit, u.thinner ? u.th || '' : '']; }));
   const agg = s.paints.map(x => [x.name, x.maker, x.coat, x.color, x.plannedQty, x.used, x.thinner, x.unit, x.plannedQty ? r1(x.used / x.plannedQty * 100) : null]);
   const dft = s.logs.flatMap(l => (l.dfts || []).map(d => { const st = dftStats(d);
     return [l.workDate, l.location, d.location, d.coat, d.spec, d.readings, st.n, st.avg, st.min, st.max, judge(st.ok)]; }));
   const blob = await Xlsx.build([
     { name: '일일작업', headers: ['작업일', '날씨', '기온(℃)', '습도(%)', '강판온도(℃)', '이슬점(℃)', '도장조건', '작업위치', '공정', '구역인원', '도장면적(㎡)', '누계면적(㎡)', '작업내용', '특이사항', '작성자'], rows: daily, widths: [12, 7, 8, 8, 10, 9, 16, 18, 8, 8, 11, 11, 40, 30, 10] },
     { name: '일자별집계', headers: ['작업일', '구역 수', '작업위치', '작업자', '관리자', '하루 인원', '도장면적(㎡)', '누계면적(㎡)'], rows: days, widths: [12, 8, 36, 8, 8, 10, 11, 11] },
-    { name: '도료사용', headers: ['작업일', '작업위치', '도료명', '제조사', '공정', '색상', '사용량', '시너', '단위'], rows: usage, widths: [12, 18, 22, 14, 8, 10, 10, 10, 6] },
+    { name: '도료사용', headers: ['작업일', '작업위치', '도료명', '제조사', '공정', '색상', '사용량', '시너', '단위', '신너 종류'], rows: usage, widths: [12, 18, 22, 14, 8, 10, 10, 10, 6, 14] },
     { name: '도료집계', headers: ['도료명', '제조사', '공정', '색상', '계획량', '사용량', '시너', '단위', '사용률(%)'], rows: agg, widths: [22, 14, 8, 10, 10, 10, 10, 6, 10] },
     { name: '도막두께', headers: ['측정일', '작업위치', '측정위치', '공정', '규정DFT(㎛)', '측정값(㎛)', '측정수', '평균', '최소', '최대', '판정'], rows: dft, widths: [12, 18, 20, 8, 11, 36, 7, 8, 8, 8, 8] },
   ]);
