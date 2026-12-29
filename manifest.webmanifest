@@ -1,0 +1,15 @@
+{
+  "name": "도장 작업관리",
+  "short_name": "도장작업",
+  "description": "도장 용역 일일작업·도료 사용량·도막두께 기록과 결과보고서",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#FFFFFF",
+  "theme_color": "#F37321",
+  "lang": "ko",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}
